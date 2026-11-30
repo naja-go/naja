@@ -955,9 +955,8 @@ func (c *Command) execute(a []string) (err error) {
 		return gpflag.ErrHelp
 	}
 
-	c.preRun()
-
-	defer c.postRun()
+	c.initialize()
+	defer c.finalize()
 
 	argWoFlags := c.Flags().Args()
 	if c.DisableFlagParsing {
@@ -1043,13 +1042,15 @@ func (c *Command) execute(a []string) (err error) {
 	return nil
 }
 
-func (c *Command) preRun() {
+// initialize runs the global initializers registered with OnInitialize.
+func (c *Command) initialize() {
 	for _, x := range initializers {
 		x()
 	}
 }
 
-func (c *Command) postRun() {
+// finalize runs the global finalizers registered with OnFinalize.
+func (c *Command) finalize() {
 	for _, x := range finalizers {
 		x()
 	}

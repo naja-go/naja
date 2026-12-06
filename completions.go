@@ -369,11 +369,13 @@ func (c *Command) getCompletions(args []string) (*Command, []Completion, ShellCo
 	// if -- was already set or interspersed is false and there is already one arg then
 	// the extra added -- is counted as arg.
 	flagCompletion := true
-	_ = finalCmd.ParseFlags(append(finalArgs, "--"))
+	// Completion must not load the program's config: it runs on every key
+	// press, and a config that fails to load would break completion.
+	_ = finalCmd.parseFlags(append(finalArgs, "--"), nil)
 	newArgCount := finalCmd.Flags().NArg()
 
 	// Parse the flags early so we can check if required flags are set
-	if err = finalCmd.ParseFlags(finalArgs); err != nil {
+	if err = finalCmd.parseFlags(finalArgs, nil); err != nil {
 		return finalCmd, []Completion{}, ShellCompDirectiveDefault, fmt.Errorf("Error while parsing flags from args %v: %s", finalArgs, err.Error())
 	}
 
@@ -451,7 +453,7 @@ func (c *Command) getCompletions(args []string) (*Command, []Completion, ShellCo
 					strings.Contains(flag.Value.Type(), "Array") ||
 					strings.HasPrefix(flag.Value.Type(), "stringTo")
 
-				if !flag.Changed || acceptsMultiple {
+				if flag.Source() != gpflag.SourceFlag || acceptsMultiple {
 					// If the flag is not already present, or if it can be specified multiple times (Array, Slice, or stringTo)
 					// we suggest it as a completion
 					completions = append(completions, getFlagNameCompletions(flag, toComplete)...)
@@ -506,7 +508,7 @@ func (c *Command) getCompletions(args []string) (*Command, []Completion, ShellCo
 				// Check if there are any local, non-persistent flags on the command-line
 				localNonPersistentFlags := finalCmd.LocalNonPersistentFlags()
 				finalCmd.NonInheritedFlags().VisitAll(func(flag *gpflag.Flag) {
-					if localNonPersistentFlags.Lookup(flag.Name) != nil && flag.Changed {
+					if localNonPersistentFlags.Lookup(flag.Name) != nil && flag.Source() == gpflag.SourceFlag {
 						foundLocalNonPersistentFlag = true
 					}
 				})
@@ -586,11 +588,11 @@ func (c *Command) getCompletions(args []string) (*Command, []Completion, ShellCo
 
 func helpOrVersionFlagPresent(cmd *Command) bool {
 	if versionFlag := cmd.Flags().Lookup("version"); versionFlag != nil &&
-		len(versionFlag.Annotations[FlagSetByCobraAnnotation]) > 0 && versionFlag.Changed {
+		len(versionFlag.Annotations[FlagSetByCobraAnnotation]) > 0 && versionFlag.Source() == gpflag.SourceFlag {
 		return true
 	}
 	if helpFlag := cmd.Flags().Lookup(helpFlagName); helpFlag != nil &&
-		len(helpFlag.Annotations[FlagSetByCobraAnnotation]) > 0 && helpFlag.Changed {
+		len(helpFlag.Annotations[FlagSetByCobraAnnotation]) > 0 && helpFlag.Source() == gpflag.SourceFlag {
 		return true
 	}
 	return false
@@ -634,8 +636,9 @@ func completeRequireFlags(finalCmd *Command, toComplete string) []Completion {
 
 	doCompleteRequiredFlags := func(flag *gpflag.Flag) {
 		if _, present := flag.Annotations[BashCompOneRequiredFlag]; present {
-			if !flag.Changed {
-				// If the flag is not already present, we suggest it as a completion
+			if flag.Source() == gpflag.SourceDefault {
+				// If the flag has no value yet, from the command line or from a
+				// binding, we suggest it as a completion
 				completions = append(completions, getFlagNameCompletions(flag, toComplete)...)
 			}
 		}

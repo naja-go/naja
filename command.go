@@ -113,6 +113,20 @@ type Command struct {
 	// command does not define one.
 	Version string
 
+	// LoadConfig loads the configuration that the flags bound with gpflag's
+	// Flag.BindConfig read from. Subcommands inherit it.
+	//
+	// It is called once when the flags of the command being run are parsed:
+	// after the command line and after every flag without a config binding
+	// has its value, so that it can read a flag such as --config whether that
+	// came from the command line, from an environment variable or from its
+	// default, and before any config binding is read. cmd is the command
+	// being run. An error is reported as a flag error is, and nothing runs.
+	//
+	// It is not called for shell completion, nor when --help or --version is
+	// given.
+	LoadConfig func(cmd *Command) error
+
 	// The *Run functions are executed in the following order:
 	//   * PersistentPreRun()
 	//   * PreRun()
@@ -850,7 +864,9 @@ func (c *Command) Traverse(args []string) (*Command, []string, error) {
 			return c, args, nil
 		}
 
-		if err := c.ParseFlags(flags); err != nil {
+		// The config is loaded once, when the flags of the command that is
+		// found are parsed, not for every parent on the way to it.
+		if err := c.parseFlags(flags, nil); err != nil {
 			return nil, args, err
 		}
 		return cmd.Traverse(args[i+1:])
@@ -1189,7 +1205,9 @@ func (c *Command) ValidateRequiredFlags() error {
 		if !found {
 			return
 		}
-		if (requiredAnnotation[0] == "true") && !f.Changed {
+		// A value from an environment variable or a config file satisfies a
+		// required flag as well as one from the command line.
+		if (requiredAnnotation[0] == "true") && f.Source() == gpflag.SourceDefault {
 			missingFlagNames = append(missingFlagNames, f.Name)
 		}
 	})
@@ -1865,7 +1883,18 @@ func (c *Command) persistentFlag(name string) (flag *gpflag.Flag) {
 }
 
 // ParseFlags parses persistent flag tree and local flags.
+//
+// After the command line, a flag that was not given takes its value from the
+// bindings made with gpflag's Flag.BindEnv and Flag.BindConfig. LoadConfig, if
+// this command or one of its parents sets it, is called before any config
+// binding is read.
 func (c *Command) ParseFlags(args []string) error {
+	return c.parseFlags(args, c.inheritedLoadConfig())
+}
+
+// parseFlags parses the flags of c, calling load before the config bindings
+// of the flags are read. A nil load loads nothing.
+func (c *Command) parseFlags(args []string, load func(cmd *Command) error) error {
 	if c.DisableFlagParsing {
 		return nil
 	}
@@ -1879,6 +1908,22 @@ func (c *Command) ParseFlags(args []string) error {
 	// do it here after merging all flags and just before parse
 	c.Flags().ParseErrorsAllowlist = gpflag.ParseErrorsAllowlist(c.FParseErrWhitelist)
 
+	// The flag set of a command is its own, so the loader is set on it anew
+	// for every parse: a command inherits LoadConfig, its flag set does not.
+	var loader func() error
+	if load != nil {
+		loader = func() error {
+			// Help and the version must not depend on a config that loads.
+			// The loader runs after the command line is parsed, so whether
+			// one of them was asked for is known by now.
+			if c.helpOrVersionRequested() {
+				return nil
+			}
+			return load(c)
+		}
+	}
+	c.Flags().SetConfigLoader(loader)
+
 	err := c.Flags().Parse(args)
 	// Print warnings if they occurred (e.g. deprecated flag messages).
 	if c.flagErrorBuf.Len()-beforeErrorBufLen > 0 && err == nil {
@@ -1886,6 +1931,31 @@ func (c *Command) ParseFlags(args []string) error {
 	}
 
 	return err
+}
+
+// helpOrVersionRequested reports whether the help flag was given, or the
+// version flag of a command that has a version.
+func (c *Command) helpOrVersionRequested() bool {
+	if help, err := c.Flags().TryGet[bool](helpFlagName); err == nil && help {
+		return true
+	}
+	if c.Version != "" {
+		if version, err := c.Flags().TryGet[bool]("version"); err == nil && version {
+			return true
+		}
+	}
+	return false
+}
+
+// inheritedLoadConfig returns the LoadConfig of c or of its closest parent
+// that sets one, or nil.
+func (c *Command) inheritedLoadConfig() func(cmd *Command) error {
+	for p := c; p != nil; p = p.Parent() {
+		if p.LoadConfig != nil {
+			return p.LoadConfig
+		}
+	}
+	return nil
 }
 
 // Parent returns a commands parent command.

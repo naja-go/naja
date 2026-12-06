@@ -268,13 +268,51 @@ command := naja.Command{
 }
 ```
 
-### Use flags with configuration
+### Use flags with environment variables and configuration
 
-To give command-line values precedence over configuration, check
-`cmd.Flags().Changed(name)` after parsing. If the flag wasn't provided, use
-its configured value or keep the default. Viper's `BindPFlag` and `BindPFlags`
-accept pflag types, not gpflag types; use this explicit lookup or write an
-adapter for Viper's `BindFlagValue`.
+A flag can take its value from an environment variable or a config value when
+it is not given on the command line. Bind the sources on the `*Flag` that
+`NewVar` returns:
+
+```go
+var listen string
+
+rootCmd.Flags().NewVar(&listen, "listen", ":8090", "address to listen on").
+  BindEnv("APP_LISTEN").
+  BindConfig(config.Get, "server.listen")
+```
+
+The command line always wins. After it come the bindings in the order they
+were made, and then the default: `listen` above is `--listen`, or else
+`$APP_LISTEN`, or else `server.listen`, or else `:8090`. `BindConfig` takes any
+`func(key string) any` that returns nil when it has no value, such as the `Get`
+method of [ophio](https://github.com/naja-go/ophio). Help output names the
+sources: `(env APP_LISTEN, config server.listen)`.
+
+To load the config from a location that is itself a flag, set `LoadConfig`.
+Subcommands inherit it:
+
+```go
+config := ophio.New(".")
+
+var configFile string
+rootCmd.PersistentFlags().NewVar(&configFile, "config", "app.yaml", "config file").
+  BindEnv("APP_CONFIG")
+
+rootCmd.LoadConfig = func(cmd *naja.Command) error {
+  return config.Load(file.Provider(configFile), yaml.Parser())
+}
+```
+
+Naja calls `LoadConfig` once, when the flags of the command being run are
+parsed: after the command line and the flags without a config binding, so
+`--config` has its value, and before any config binding is read. An error from
+it is reported and nothing runs. It is not called for `--help`, `--version` or
+shell completion.
+
+By the time `PersistentPreRun` runs, every flag holds its final value.
+`cmd.Flags().Lookup(name).Source()` reports where that value came from:
+`gpflag.SourceFlag`, `SourceEnv`, `SourceConfig` or `SourceDefault`.
 
 ### Required flags
 
@@ -292,6 +330,10 @@ Or, for persistent flags:
 rootCmd.PersistentFlags().NewVarP(&Region, "region", "r", "", "AWS region (required)")
 rootCmd.MarkPersistentFlagRequired("region")
 ```
+
+A value from an environment variable or a config value that the flag is bound to
+satisfies a required flag, and counts towards a flag group, as one from the
+command line does.
 
 ### Flag Groups
 

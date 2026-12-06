@@ -136,7 +136,10 @@ func processFlagForGroupAnnotation(flags *gpflag.FlagSet, f *gpflag.Flag, annota
 				}
 			}
 
-			groupStatus[group][f.Name] = f.Changed
+			// A flag counts towards its groups when it has a value from
+			// anywhere but its default: the command line, an environment
+			// variable or a config file.
+			groupStatus[group][f.Name] = f.Source() != gpflag.SourceDefault
 		}
 	}
 }
